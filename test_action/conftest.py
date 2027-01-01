@@ -1,6 +1,7 @@
 import pytest
 from appium import webdriver
 from appium.options.android import UiAutomator2Options
+from appium.options.ios import XCUITestOptions
 from root_obj.login_page_obj import swaglabs_home
 from root_obj.main_page_obj import swaglabs_main_page
 from utility.wait import Wait
@@ -10,6 +11,23 @@ from datetime import datetime # 스크린샷 자동으로 남기기
 import os
 import allure
 
+def pytest_addoption(parser):
+    parser.addoption("--platform", default="android", choices=["android", "ios"])
+
+
+def get_ios_udid():
+    # 실기기가 있으면 실기기, 없으면 부팅된 시뮬레이터
+    r = subprocess.run(["idevice_id", "-l"], capture_output=True, text=True)
+    real = r.stdout.split() if r.returncode == 0 else []
+    if real:
+        return real[0]
+    out = subprocess.run(["xcrun", "simctl", "list", "devices", "booted", "--json"],
+                         capture_output=True, text=True, check=True)
+    booted = [d["udid"] for devs in json.loads(out.stdout)["devices"].values()
+              for d in devs if d["state"] == "Booted"]
+    if not booted:
+        raise RuntimeError("연결된 iOS 기기나 부팅된 시뮬레이터가 없습니다.")
+    return booted[0]
 
 def get_connected_device(): # 연결된 기기 자동 탐색
     result = subprocess.run(
@@ -66,24 +84,36 @@ def pytest_runtest_makereport(item, call):
 
             print(f"\n📸 실패 스크린샷 저장: {file_name}")
 
+def build_options(platform):
+    if platform == "android":
+        o = UiAutomator2Options()
+        o.platform_name = "Android"
+        o.automation_name = "UIAutomator2"
+        o.udid = get_connected_device()
+        o.app_package = "com.swaglabsmobileapp"
+        o.app_activity = "com.swaglabsmobileapp.SplashActivity"
+        return o
+    o = XCUITestOptions()
+    o.platform_name = "iOS"
+    o.automation_name = "XCUITest"
+    o.udid = get_ios_udid()
+    o.bundle_id = "com.saucelabs.SwagLabsMobileApp"   # 설치된 앱의 번들 ID로 확인 필요
+    # 실기기일 때만 필요:
+    # o.set_capability("xcodeOrgId", "내 팀 ID")
+    # o.set_capability("xcodeSigningId", "iPhone Developer")
+    # o.set_capability("updatedWDABundleId", "com.내이름.WebDriverAgentRunner")
+    return o
+
+
 @pytest.fixture(scope="class")
 def setup(request):
-    options = UiAutomator2Options()
-    options.platform_name = "Android"
-    options.automation_name = "UIAutomator2"
-    options.udid = get_connected_device() # 연결된 기기 자동 탐색
+    platform = request.config.getoption("platform")
 
-    options.app_package = "com.swaglabsmobileapp"
-    options.app_activity = "com.swaglabsmobileapp.SplashActivity"
-
-
-    driver = webdriver.Remote(
-        "http://127.0.0.1:4723",
-        options=options
-    )
+    driver = webdriver.Remote("http://127.0.0.1:4723", options=build_options(platform))
     driver.implicitly_wait(10)
 
     request.cls.driver = driver
+    request.cls.platform = platform
     request.cls.swag = swaglabs_home(driver)
     request.cls.swag_home = swaglabs_main_page(driver)
     request.cls.wait = Wait(driver)
